@@ -15,13 +15,19 @@ jobs:
         shell: pwsh
         run: |
           Invoke-WebRequest -Uri "https://github.com/opencv/opencv/releases/download/4.5.4/opencv-4.5.4-vc14_vc15.exe" -OutFile opencv.exe
-          7z x opencv.exe -oopencv -y > $null
-          Get-ChildItem opencv\build\x64\vc15\lib
-          Get-ChildItem opencv\build\x64\vc15\bin
+          7z x opencv.exe -y | Select-Object -Last 3
+          $lib = Get-ChildItem -Recurse -Filter opencv_world454.lib | Select-Object -First 1
+          if (-not $lib) {
+            Get-ChildItem -Recurse -Depth 3 | Select-Object -ExpandProperty FullName | Write-Host
+            throw "opencv_world454.lib not found"
+          }
+          $build = $lib.Directory.Parent.Parent.Parent.FullName
+          Write-Host "OPENCV_DIR=$build"
+          "OPENCV_DIR=$build" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Configure
         shell: pwsh
-        run: cmake --preset windows-ci-x64 -DOPENCV_DIR="${{ github.workspace }}/opencv/build"
+        run: cmake --preset windows-ci-x64 -DOPENCV_DIR="$env:OPENCV_DIR"
 
       - name: Build
         shell: pwsh
@@ -32,7 +38,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item build_x64\RelWithDebInfo\wx_seg_obs.dll out\
-          Copy-Item opencv\build\x64\vc15\bin\opencv_world454.dll out\
+          Copy-Item "$env:OPENCV_DIR\x64\vc15\bin\opencv_world454.dll" out\
           Get-ChildItem out
 
       - uses: actions/upload-artifact@v4
