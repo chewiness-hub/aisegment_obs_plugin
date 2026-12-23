@@ -4,6 +4,7 @@
 //#include <opencv2/imgproc.hpp>
 
 #include <numeric>
+#include <cmath>
 #include <memory>
 #include <exception>
 #include <fstream>
@@ -70,6 +71,9 @@ typedef struct wx_seg_filter
 	char* bgpath;
 	bool usesetcolor = false;
 	cv::Scalar backgroundColor{ 0, 0, 0 };
+	int blurstrength = 30;
+	int maskexpand = 0;
+	int maskfeather = 0;
 
 	//CriticalSection mutex;
 	//vector<Action> actions;
@@ -291,6 +295,10 @@ static obs_properties_t *filter_properties(void *data)
 	obs_property_t* p_color = obs_properties_add_color(props, "bgColor", nullptr);//,// obs_module_text("Background Color"));
 
 	//obs_properties_add_text(props, "contact", obs_module_text("contact"), OBS_TEXT_DEFAULT);
+	obs_properties_add_int_slider(props, "blurstrength", "blur strength", 0, 100, 1);
+	obs_properties_add_int_slider(props, "maskexpand", "mask expand (px)", -30, 30, 1);
+	obs_properties_add_int_slider(props, "maskfeather", "mask feather", 0, 100, 1);
+
 	obs_properties_add_button2(props, "", obs_module_text("contact"), ActivateClicked,data);
 
 
@@ -309,6 +317,9 @@ static void filter_defaults(obs_data_t *settings)
 	obs_data_set_default_string(settings, "bgpic", obs_module_file("bkg.jpg"));
 	obs_data_set_default_bool(settings, "setcolor", false);
 	obs_data_set_default_int(settings, "bgColor", 0x000000);
+	obs_data_set_default_int(settings, "blurstrength", 30);
+	obs_data_set_default_int(settings, "maskexpand", 0);
+	obs_data_set_default_int(settings, "maskfeather", 0);
 }
 
 
@@ -323,6 +334,9 @@ static void filter_update(void *data, obs_data_t *settings)
 	wsf->usesetbg = obs_data_get_bool(settings, "setbg");
 	wsf->bgpath = (char*)obs_data_get_string(settings, "bgpic");
 	wsf->usesetcolor = obs_data_get_bool(settings, "setcolor");
+	wsf->blurstrength = (int)obs_data_get_int(settings, "blurstrength");
+	wsf->maskexpand = (int)obs_data_get_int(settings, "maskexpand");
+	wsf->maskfeather = (int)obs_data_get_int(settings, "maskfeather");
 	uint64_t color = obs_data_get_int(settings, "bgColor");
 	wsf->backgroundColor.val[0] = (double)((color >> 16) & 0x0000ff);
 	wsf->backgroundColor.val[1] = (double)((color >> 8) & 0x0000ff);
@@ -463,43 +477,39 @@ static struct obs_source_frame *filter_render(void *data,struct obs_source_frame
 		printf("wx_vseg_sync fail: %d\n", res);
 	}
 	else {
+		if (wsf->maskexpand != 0 || wsf->maskfeather > 0) {
+			cv::Mat adjusted = alpha.clone();
+			if (wsf->maskexpand != 0) {
+				int r = wsf->maskexpand;
+				cv::Mat kernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(2 * std::abs(r) + 1, 2 * std::abs(r) + 1));
+				if (r > 0) cv::dilate(adjusted, adjusted, kernel);
+				else cv::erode(adjusted, adjusted, kernel);
+			}
+			if (wsf->maskfeather > 0) {
+				double sigma = (wsf->maskfeather / 100.0) * 15.0;
+				cv::GaussianBlur(adjusted, adjusted, cv::Size(0, 0), sigma);
+			}
+			adjusted.copyTo(alpha);
+		}
 		if (blend.empty())
 			blend.create(imageBGR.rows, imageBGR.cols, CV_8UC3);
 
 
 		if (wsf->blurbg == true)
 		{
-			//clock_t t0 = clock();
-			//cv::blur(imageBGR, bg, cv::Size(20, 20), cv::Point(-1, -1), 4);
-			//cv::GaussianBlur(imageBGR, bg, cv::Size(15, 15), 15, 0, 4);
-
-			cv::resize(imageBGR, bg, cv::Size(), 0.1, 0.1, cv::INTER_LINEAR);
-
-			//cv::blur(bg, blurt, cv::Size(20, 20), cv::Point(-1, -1), 4);
-			//cv::blur(bg, blurt, cv::Size(20, 20), cv::Point(-1, -1), 4);
-			int ksize = 15;
-			int width = bg.cols;
-			int height = bg.rows;
-			if (width < height) {
-				if (width < ksize)
-					ksize = width;
-				if (ksize % 2 == 0)
-					ksize = ksize - 1;
+			int strength = wsf->blurstrength;
+			if (strength < 0) strength = 0;
+			if (strength > 100) strength = 100;
+			if (strength == 0) {
+				imageBGR.copyTo(bg);
+			} else {
+				double s = strength / 100.0;
+				double factor = 0.1 + 0.9 * (1.0 - s);
+				cv::resize(imageBGR, bg, cv::Size(), factor, factor, cv::INTER_AREA);
+				double sigma = (0.5 + 25.5 * s) * factor;
+				cv::GaussianBlur(bg, blurt, cv::Size(0, 0), sigma);
+				cv::resize(blurt, bg, cv::Size(imageBGR.cols, imageBGR.rows), 0, 0, cv::INTER_LINEAR);
 			}
-			else
-			{
-				if (height < ksize)
-					ksize = height;
-				if (ksize % 2 == 0)
-					ksize = ksize - 1;
-			}
-			cv::GaussianBlur(bg, blurt, cv::Size(15, 15), 0, 0, 4);
-
-			cv::resize(blurt, bg, cv::Size(), 10, 10, cv::INTER_LINEAR);
-
-			//clock_t t1 = clock();
-			//double tpost = ((double)(t1 - t0) / CLOCKS_PER_SEC) * 1000;
-			//printf("tpost = %f \n", tpost);
 		}
 
 

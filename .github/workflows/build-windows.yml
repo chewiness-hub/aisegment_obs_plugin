@@ -1,0 +1,41 @@
+name: Build Windows plugin
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download OpenCV 4.5.4
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/opencv/opencv/releases/download/4.5.4/opencv-4.5.4-vc14_vc15.exe" -OutFile opencv.exe
+          7z x opencv.exe -oopencv -y > $null
+          Get-ChildItem opencv\build\x64\vc15\lib
+          Get-ChildItem opencv\build\x64\vc15\bin
+
+      - name: Configure
+        shell: pwsh
+        run: cmake --preset windows-ci-x64 -DOPENCV_DIR="${{ github.workspace }}/opencv/build"
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build --preset windows-ci-x64 --config RelWithDebInfo --parallel
+
+      - name: Collect
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item build_x64\RelWithDebInfo\wx_seg_obs.dll out\
+          Copy-Item opencv\build\x64\vc15\bin\opencv_world454.dll out\
+          Get-ChildItem out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wx_seg_obs-windows-x64
+          path: out/*
